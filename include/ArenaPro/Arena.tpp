@@ -178,6 +178,11 @@ template <typename T, typename... Args>
     requires(!std::is_array_v<T>) && std::constructible_from<T, Args...>
 T* Arena<EnableStats>::create(Args&&... args) {
 
+    // This allocation is the newest one, so it can be undone exactly: remember the cursor and the
+    // statistics, and put both back if the constructor throws.
+    const std::size_t savedOffset = offset_;
+    const auto savedStats = stats_;
+
     // Reserve storage for the object.
     std::byte* raw = allocate(sizeof(T), alignof(T));
 
@@ -185,8 +190,15 @@ T* Arena<EnableStats>::create(Args&&... args) {
     if (!raw) [[unlikely]]
         return nullptr;
 
-    // Construct the object in the allocated storage.
-    return ::new (static_cast<void*>(raw)) T(std::forward<Args>(args)...);
+    // Construct the object in the allocated storage. If the constructor throws, release the
+    // storage again so the arena is exactly as it was before the call.
+    try {
+        return ::new (static_cast<void*>(raw)) T(std::forward<Args>(args)...);
+    } catch (...) {
+        offset_ = savedOffset;
+        stats_ = savedStats;
+        throw;
+    }
 }
 
 template <bool EnableStats>
